@@ -9,6 +9,8 @@ import { getEffectiveRaceAwards, getGridConfig, getPointSystem, type GridId } fr
 import { useSeasons } from "../../contexts/SeasonsContext";
 import { useCalendarSeasons } from "../../contexts/CalendarSeasonsContext";
 import { useDriverProfiles } from "../../contexts/DriverProfilesContext";
+import { useTenantConfig } from "../../contexts/TenantConfigContext";
+import { getKeepBestCount, sumBestResults } from "../utils/dropResults";
 
 interface RaceResultDoc {
 	results?: string[];
@@ -29,6 +31,7 @@ function calcStandings(
 	applyProfile: (driver: any, gridId: string) => any,
 	teamLogoByName: Record<string, string> = {},
 	gridDriverIds: string[] = [],
+	keepBest: number | null = null,
 ) {
 	const gridConfig = getGridConfig(gridId);
 	const ps = getPointSystem(gridId);
@@ -49,9 +52,9 @@ function calcStandings(
 		return applyProfile(driver, gridId)?.reserve === true;
 	};
 
-	const driverPts: Record<string, { pts: number; bestRaceFinishes: number[] }> = {};
+	const driverPts: Record<string, { pts: number; bestRaceFinishes: number[]; events: number[] }> = {};
 	const ensure = (id: string) => {
-		if (!driverPts[id]) driverPts[id] = { pts: 0, bestRaceFinishes: [] };
+		if (!driverPts[id]) driverPts[id] = { pts: 0, bestRaceFinishes: [], events: [] };
 	};
 
 	for (const cal of calendars) {
@@ -66,18 +69,26 @@ function calcStandings(
 
 		const isReserve = (driverId: string) => isReserveForRace(driverId, result);
 
+		// Points earned by each driver in this event (used for best-N results rule)
+		const eventPts: Record<string, number> = {};
+		const addPts = (driverId: string, pts: number) => {
+			ensure(driverId);
+			driverPts[driverId].pts += pts;
+			eventPts[driverId] = (eventPts[driverId] ?? 0) + pts;
+		};
+
 		// Race points — when reserves don't earn, points cascade past them to next titular
 		let titularRacePos = 0;
 		raceOrder.forEach((driverId) => {
 			if (isReserve(driverId)) return;
 			titularRacePos += 1;
-			ensure(driverId);
+			addPts(driverId, 0);
 			if (!ncSet.has(driverId)) {
 				const pts =
 					titularRacePos <= racePointsArr.length
 						? racePointsArr[titularRacePos - 1]
 						: 0;
-				driverPts[driverId].pts += pts;
+				addPts(driverId, pts);
 				driverPts[driverId].bestRaceFinishes.push(titularRacePos);
 			}
 		});
@@ -86,16 +97,14 @@ function calcStandings(
 			const recipientId = result[award.id];
 			if (!recipientId || award.points <= 0) return;
 			if (isReserve(recipientId)) return;
-			ensure(recipientId);
-			driverPts[recipientId].pts += award.points;
+			addPts(recipientId, award.points);
 		});
 
 		// Pole bonus — skip if pole-sitter is a reserve (toggle off)
 		if (poleBonus > 0 && qualyOrder.length > 0) {
 			const poleId = qualyOrder[0];
 			if (!isReserve(poleId)) {
-				ensure(poleId);
-				driverPts[poleId].pts += poleBonus;
+				addPts(poleId, poleBonus);
 			}
 		}
 
@@ -105,13 +114,13 @@ function calcStandings(
 			sprintOrder.forEach((driverId) => {
 				if (isReserve(driverId)) return;
 				titularSprintPos += 1;
-				ensure(driverId);
+				addPts(driverId, 0);
 				if (!sprintNcSet.has(driverId)) {
 					const pts =
 						titularSprintPos <= sprintPointsArr.length
 							? sprintPointsArr[titularSprintPos - 1]
 							: 0;
-					driverPts[driverId].pts += pts;
+					addPts(driverId, pts);
 				}
 			});
 		}
@@ -125,10 +134,13 @@ function calcStandings(
 			]);
 			participants.forEach((driverId) => {
 				if (isReserve(driverId)) return;
-				ensure(driverId);
-				driverPts[driverId].pts += presenceBonus;
+				addPts(driverId, presenceBonus);
 			});
 		}
+
+		Object.entries(eventPts).forEach(([driverId, pts]) => {
+			driverPts[driverId].events.push(pts);
+		});
 	}
 
 	// Ensure every driver who belongs to this grid gets a row (0 pts if they
@@ -164,7 +176,7 @@ function calcStandings(
 		return {
 			id: driverId,
 			name: driver.name ?? driverId,
-			pts: data.pts,
+			pts: keepBest === null ? data.pts : sumBestResults(data.events, keepBest),
 			photo: typeof profiled.photo === "string" ? profiled.photo : profiled.photo?.url || "",
 			teamName: resolvedTeamName,
 			teamColor: profiled.teamColor || profiled.team?.color?.hex || "",
@@ -206,6 +218,8 @@ export function useFirebaseStandings(gridId: GridId) {
 	const { seasons } = useSeasons();
 	const { mappings } = useCalendarSeasons();
 	const { profiles, applyProfile } = useDriverProfiles();
+	const { dropResults } = useTenantConfig();
+	const keepBest = getKeepBestCount(dropResults, gridId);
 
 	useEffect(() => {
 		const load = async () => {
@@ -300,7 +314,7 @@ export function useFirebaseStandings(gridId: GridId) {
 			reservesEarnPoints ? rows : rows.filter((r) => !r.exDriver);
 
 		const allRows = applyAdj(
-			calcStandings(relevantCalendars, allResults, gridId, driverLookup, applyProfile, teamLogoByName, gridDriverIds),
+			calcStandings(relevantCalendars, allResults, gridId, driverLookup, applyProfile, teamLogoByName, gridDriverIds, keepBest),
 			allCalendarIds,
 		);
 		const standings = filterExDrivers(allRows);
@@ -330,13 +344,14 @@ export function useFirebaseStandings(gridId: GridId) {
 							applyProfile,
 							teamLogoByName,
 							gridDriverIds,
+							keepBest,
 						),
 						previousCalendarIds,
 					);
 		const previousStandings = filterExDrivers(previousAllRows);
 
 		return { standings, previousStandings, allRows, previousAllRows };
-	}, [allResults, allAdjustments, allCalendars, calendarsLoading, driversList, teamsData, seasons, mappings, profiles, gridId]);
+	}, [allResults, allAdjustments, allCalendars, calendarsLoading, driversList, teamsData, seasons, mappings, profiles, gridId, keepBest]);
 
 	return {
 		standings,

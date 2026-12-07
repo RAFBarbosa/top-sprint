@@ -8,6 +8,8 @@ import { getGridRange } from "../utils/calculateDriverCards";
 import { useSeasons } from "../../contexts/SeasonsContext";
 import { useCalendarSeasons } from "../../contexts/CalendarSeasonsContext";
 import { useDriverProfiles } from "../../contexts/DriverProfilesContext";
+import { useTenantConfig } from "../../contexts/TenantConfigContext";
+import { getKeepBestCount, sumBestResults } from "../utils/dropResults";
 
 export interface DriverStatsShape {
 	participations: number;
@@ -195,6 +197,7 @@ function calcStatsForCalendars(
 	driverId: string,
 	gridId: string,
 	reserveSet: Set<string>,
+	keepBest: number | null = null,
 ): DriverStatsShape {
 	const gridConfig = getGridConfig(gridId);
 	const ps = getPointSystem(gridId);
@@ -206,6 +209,9 @@ function calcStatsForCalendars(
 	const reservesEarnPoints = gridConfig?.reservesEarnPoints ?? false;
 
 	let stats = { ...EMPTY_STATS, awards: {} as Record<string, number> };
+	// Per-event points (without adjustments) for the best-N results rule
+	const eventPts: number[] = [];
+	let adjTotal = 0;
 
 	for (const calId of calendarIds) {
 		const result = allResults[calId];
@@ -236,6 +242,8 @@ function calcStatsForCalendars(
 		stats.participations += 1; // always count, even reserve races
 
 		if (driverWasReserve) continue; // skip all points for reserve races
+
+		const pointsBefore = stats.points;
 
 		// Effective race position skips reserves ahead
 		const titularRaceOrder = raceOrder.filter((id) => !isReserve(id));
@@ -288,12 +296,19 @@ function calcStatsForCalendars(
 			}
 		}
 
+		eventPts.push(stats.points - pointsBefore);
+
 		// Point adjustments
 		const adjs: any[] = allAdjustments[calId] ?? [];
 		const adj = adjs
 			.filter((a) => a.driverId === driverId)
 			.reduce((sum, a) => sum + a.points, 0);
 		stats.points += adj;
+		adjTotal += adj;
+	}
+
+	if (keepBest !== null) {
+		stats.points = sumBestResults(eventPts, keepBest) + adjTotal;
 	}
 
 	return stats;
@@ -315,6 +330,8 @@ export function useDriverStats(
 	const { seasons } = useSeasons();
 	const { mappings } = useCalendarSeasons();
 	const { profiles } = useDriverProfiles();
+	const { dropResults } = useTenantConfig();
+	const keepBest = getKeepBestCount(dropResults, gridId);
 
 	useEffect(() => {
 		const load = async () => {
@@ -417,6 +434,7 @@ export function useDriverStats(
 			driverId,
 			gridId,
 			reserveSet,
+			keepBest,
 		);
 
 		const careerFromWebsite = calcStatsForCalendars(
@@ -561,6 +579,7 @@ export function useDriverStats(
 		seasons,
 		mappings,
 		profiles,
+		keepBest,
 	]);
 
 	return { season, career, perRoundCards, loading };

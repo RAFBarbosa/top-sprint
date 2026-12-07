@@ -34,6 +34,8 @@ import { useToast } from "../../contexts/ToastContext";
 import { useDriverGameIds } from "../../shared/hooks/useDriverGameIds";
 import { useTracks } from "../../contexts/TracksContext";
 import { CountryFlag } from "../utils/CountryFlag";
+import { useTenantConfig } from "../../contexts/TenantConfigContext";
+import { DROP_RESULTS_ENABLED } from "../../shared/utils/dropResults";
 
 interface GridProfile {
 	number: string;
@@ -172,6 +174,38 @@ export function ManualResultsRegistration({
 	const { allCalendars } = useCalendars();
 	const { drivers: driversData } = useFirebaseDrivers();
 	const { grids } = useGrids();
+
+	// Best-N results rule (Brazuka only)
+	const { dropResults } = useTenantConfig();
+	const dropGrid = gridId || gridFilter;
+	const activeRaceCount = allCalendars.filter(
+		(c) => c.grid === dropGrid && c.active === true,
+	).length;
+	const savedDrop = dropGrid ? dropResults?.[dropGrid] : undefined;
+	const [dropEnabled, setDropEnabled] = useState(false);
+	const [dropCount, setDropCount] = useState("");
+
+	useEffect(() => {
+		setDropEnabled(savedDrop?.enabled ?? false);
+		setDropCount(String(savedDrop?.count ?? activeRaceCount));
+	}, [dropGrid, savedDrop?.enabled, savedDrop?.count, activeRaceCount]);
+
+	const saveDropResults = async (enabled: boolean, countStr: string) => {
+		if (!dropGrid) return;
+		const maxCount = Math.max(1, activeRaceCount);
+		const count = Math.min(maxCount, Math.max(1, Math.floor(Number(countStr)) || maxCount));
+		setDropCount(String(count));
+		try {
+			await setDoc(
+				doc(db, "config", "tenant"),
+				{ dropResults: { [dropGrid]: { enabled, count } } },
+				{ merge: true },
+			);
+			showToast("success", "Configuração de resultados salva!");
+		} catch (e) {
+			showToast("error", "Erro ao salvar configuração");
+		}
+	};
 
 	useEffect(() => {
 		const loadProfiles = async () => {
@@ -737,6 +771,39 @@ export function ManualResultsRegistration({
 	return (
 		<>
 		<div className="w-full">
+			{DROP_RESULTS_ENABLED && dropGrid && (
+				<div className="mb-3 flex items-center gap-2 bg-white rounded border px-3 py-2 text-sm">
+					<input
+						id="drop-results-enabled"
+						type="checkbox"
+						checked={dropEnabled}
+						onChange={(e) => {
+							setDropEnabled(e.target.checked);
+							saveDropResults(e.target.checked, dropCount);
+						}}
+						className="cursor-pointer"
+					/>
+					<label htmlFor="drop-results-enabled" className="cursor-pointer">
+						Resultados que contam para a classificação
+					</label>
+					<input
+						type="number"
+						min={1}
+						max={Math.max(1, activeRaceCount)}
+						value={dropCount}
+						onChange={(e) => setDropCount(e.target.value)}
+						onBlur={() => {
+							if (dropEnabled && Number(dropCount) !== savedDrop?.count) {
+								saveDropResults(true, dropCount);
+							}
+						}}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+						}}
+						className="w-16 px-2 border rounded h-8 text-sm"
+					/>
+				</div>
+			)}
 			{/* Calendar list */}
 				<div className="mb-3 space-y-2">
 					<div className="flex rounded border overflow-hidden text-sm">

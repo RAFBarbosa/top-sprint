@@ -4,6 +4,7 @@ import { db } from "../lib/adminClient";
 import type { PointSystem, RaceAward } from "../shared/config/grids";
 import { DEFAULT_POINT_SYSTEM, setDefaultPointSystem, setGeneralRaceAwards } from "../shared/config/grids";
 import { contrastText } from "../shared/utils/color";
+import type { DropResultsConfig } from "../shared/utils/dropResults";
 
 interface TenantConfigShape {
 	name: string;
@@ -33,6 +34,7 @@ interface TenantConfigShape {
 	hallOfFameLegacy: { enabled: boolean; text: string };
 	fallbackDriverPhoto: string;
 	poweredBy: boolean;
+	dropResults: DropResultsConfig;
 }
 
 const defaults: TenantConfigShape = {
@@ -48,6 +50,7 @@ const defaults: TenantConfigShape = {
 	hallOfFameLegacy: { enabled: false, text: "" },
 	fallbackDriverPhoto: "",
 	poweredBy: false,
+	dropResults: {},
 };
 
 const AUTO_CONTRAST: Record<string, string> = {
@@ -119,6 +122,7 @@ export function TenantConfigProvider({ children }: { children: React.ReactNode }
 				hallOfFameLegacy: data.hallOfFameLegacy ?? { enabled: false, text: "" },
 				fallbackDriverPhoto: data.fallbackDriverPhoto ?? "",
 				poweredBy: data.poweredBy ?? false,
+				dropResults: data.dropResults ?? {},
 			});
 		});
 	}, []);
